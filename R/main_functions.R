@@ -117,7 +117,8 @@ simulate_cellCounts_fromTissue <- function(props,
 #'
 #' @export
 #'
-estimate_variance_w_args <- function(pars, counts, total_cells, optim_clusters, centering_matrix = NULL) {
+estimate_variance_w_args <- function(lpars, counts, total_cells, optim_clusters, centering_matrix = NULL) {
+  pars <- exp(lpars)
   total_var.norm <- vector(mode = "numeric")
   nsamp <- ncol(counts)
   nclust <- nrow(counts)
@@ -125,7 +126,7 @@ estimate_variance_w_args <- function(pars, counts, total_cells, optim_clusters, 
   if (is.null(centering_matrix)) {
     centering_matrix <- diag(nsamp) - (1 / nsamp) * rep(1, nsamp) %*% t(rep(1, nsamp))
   }
-  pars <- pars / exp(mean(log(pars)))
+  #pars <- pars / exp(mean(log(pars)))
   for (s in 1:ncol(counts)) {
     denom <- pars[s] * total_cells[s] - counts[, s]
     if (any(denom <= 0)) {
@@ -146,17 +147,33 @@ estimate_variance_w_args <- function(pars, counts, total_cells, optim_clusters, 
 #' Normalized number of total cells per sample
 #'
 #'
-#' @param pars A numeric vector of length equal to no. of samples, representing their corresponding normalization factors
+#' @param lpars A numeric vector of length equal to no. of samples, representing their corresponding log of normalization factors
 #' @param total_cells An integer vector representing the total number of cells per sample
 #'
 #' @return A numeric vector representing the normalized number of total cells per sample
 #'
 #' @export
 #'
-ineqfun_data <- function(pars, total_cells) {
-  norm_pars <- pars / exp(mean(log(pars)))
-  ineqres <- (norm_pars * total_cells)
+ineqfun_data <- function(lpars, total_cells) {
+  #norm_pars <- pars / exp(mean(log(pars)))
+  #ineqres <- (norm_pars * total_cells)
+  ineqres <- exp(lpars) * total_cells
   return(ineqres)
+}
+
+#' eqfunc
+#'
+#' Product of normalization factors should be zero
+#'
+#'
+#' @param lpars A numeric vector of length equal to no. of samples, representing their corresponding log of normalization factors
+#'
+#' @return A scalar representing the sum of the log of normalization factors
+#'
+#' @export
+#'
+eqfunc <- function(lpars) {
+  return(sum(lpars))
 }
 
 #' logodds_optimized_normFactors
@@ -311,7 +328,9 @@ logodds_optimized_normFactors <- function(cellcomp_se, verbose = TRUE) {
     colnames(counts)
   )
   colnames(total_cells)[2] <- "sampleid"
-
+  
+  min_bound <- 1.05*(colMaxs(counts)/colSums(counts))
+  
 
   counts %<>% as.data.frame() %>% tibble::rownames_to_column(var = "clusterid")
 
@@ -360,7 +379,7 @@ logodds_optimized_normFactors <- function(cellcomp_se, verbose = TRUE) {
     max_optim_retries <- 5
     optim_converged <- FALSE
     for (retry in seq_len(max_optim_retries)) {
-      initial_guess <- runif(nsamp, min = 0.7, max = 1.4)
+      initial_guess <- runif(nsamp, min = max(min_bound), max = 1.4)
       infeasible_solution <- TRUE
       feasibility_iter <- 0
       while (infeasible_solution) {
@@ -370,23 +389,25 @@ logodds_optimized_normFactors <- function(cellcomp_se, verbose = TRUE) {
         }
         norm_pars <- initial_guess / exp(mean(log(initial_guess)))
         if (sum((norm_pars * counts_long_norm$total_cells - counts_long_norm$count) < 0) > 0) {
-          initial_guess <- runif(nsamp, min = 0.7, max = 1.4)
+          initial_guess <- runif(nsamp, min = max(min_bound), max = 1.4)
         } else {
           infeasible_solution <- FALSE
         }
       }
 
       temp_res <- Rsolnp::solnp(
-        pars = initial_guess,
-        estimate_variance,
-        LB = rep(0.1, nsamp),
-        UB = rep(50, nsamp),
+        pars = log(initial_guess),
+        fun = estimate_variance,
+        eqfun = eqfunc,
+        eqB = 0,
         ineqfun = ineqfun,
         ineqLB = matrixStats::colMaxs(counts %>% as.matrix(.)),
         ineqUB = rep(2 * max(Total_Cells), nsamp),
-        control = list(tol = 1e-12, delta = 1e-9, trace = 0),
+        LB = log(min_bound),
+        UB = rep(log(50), nsamp),
+        control = list(tol = 1e-6, delta = 1e-9, trace = 0)
       )
-
+      
       if (temp_res$convergence == 0) {
         optim_converged <- TRUE
         break
@@ -397,7 +418,7 @@ logodds_optimized_normFactors <- function(cellcomp_se, verbose = TRUE) {
       warning("Optimization did not converge after ", max_optim_retries, " attempts")
     }
 
-    optim.pars <- temp_res$pars / exp(mean(log(temp_res$pars)))
+    optim.pars <- exp(temp_res$pars)
 
     optim_factor <- data.frame(colnames(counts),
       optim.norm.factor = optim.pars
